@@ -58,7 +58,7 @@ F01.js,1,,,,,,
 F02.js,1,,,,,,
 F03.js,1,,,,,,
 F04.js,1,,,,,,
-F05.jsx,1,,,,,,
+F05.jsx,1,none,none,,,,Clean file: UI button visibility uses server-provided permissions for UX only; server enforces authorization on /admin/limits
 F06.js,1,,,,,,
 F07.js,1,,,,,,
 F08.jsx,1,,,,,,
