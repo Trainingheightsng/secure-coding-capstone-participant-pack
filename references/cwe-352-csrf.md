@@ -23,15 +23,19 @@ The server accepts a state-changing request because the browser sent a valid ses
 - Cookies set with `SameSite=None` for the session
 
 **React / Node.js**
-- Express/Next.js with cookie sessions and no CSRF token check on POST/PUT/DELETE
-- Session cookie `sameSite: 'none'` or unset in older stacks
-- CORS `credentials: true` with a reflected or wildcard origin
+- Express (`express-session`, `cookie-parser`) or Next.js Route Handlers (`app/api/.../route.ts`) / `pages/api/` using cookie-based sessions with no CSRF token check or `Origin`/`Host` header verification on `POST`/`PUT`/`PATCH`/`DELETE`
+- State-changing operations exposed on `GET` routes (e.g. `app.get('/api/transfer', ...)` or `export async function GET()` mutating data)
+- Session cookie configured with `sameSite: 'none'` (or omitted in older libraries) or missing `httpOnly: true` / `secure: true`
+- CORS with `credentials: true` combined with `origin: true` (reflects any origin) or wildcard/unvalidated `Origin` header
+- React `fetch(..., { method: 'POST', credentials: 'include' })` calling a cookie-authenticated endpoint that does not require a custom CSRF token header (e.g. `X-CSRF-Token`)
 
 ### Not this weakness (safe look-alikes)
 
-- APIs authenticated only with an `Authorization: Bearer` header (not cookies) are not CSRF-prone.
+- APIs authenticated **only** with an `Authorization: Bearer` header (never cookies) are not CSRF-prone.
+- Next.js Server Actions (`'use server'`) in Next.js 14+ using default settings (Next.js automatically verifies `Origin` matches `Host`, unless `serverActions.allowedOrigins` is misconfigured with wildcards).
 - Spring Security with CSRF left enabled (the default) for browser sessions.
-- Cookie sessions with `SameSite=Lax` or `Strict` plus a CSRF token on state changes.
+- Cookie sessions with `SameSite=Lax` or `Strict` **plus** a verified CSRF token (e.g. `csrf-csrf` double-submit cookie / synchronizer token) or strict `Origin` allow-list check on state changes.
+- Read-only `GET` endpoints that do not alter server state.
 
 ### How to tell it apart from related weaknesses
 
@@ -88,21 +92,31 @@ Why it works: Every unsafe method needs a valid anti-forgery token.
 
 Vulnerable:
 
-```jsx
+```ts
+app.use(cors({ origin: true, credentials: true })); // reflects any origin
 app.use(session({ cookie: { sameSite: "none", secure: true } }));
 app.post("/api/transfer", requireLogin, doTransfer);
 ```
 
-Why: Cookie sent on cross-site requests, no token check.
+Why: Cookies are sent on cross-site requests, CORS reflects any origin, and there is no CSRF token or `Origin` verification.
 
 Secure:
 
-```jsx
-app.use(session({ cookie: { sameSite: "lax", secure: true, httpOnly: true } }));
+```ts
+const ALLOWED_ORIGINS = new Set(["https://app.providusbank.com"]);
+
+app.use(cors({
+  origin: (origin, cb) => cb(null, !origin || ALLOWED_ORIGINS.has(origin)),
+  credentials: true,
+}));
+app.use(session({
+  cookie: { sameSite: "lax", secure: true, httpOnly: true },
+}));
 app.post("/api/transfer", requireLogin, verifyCsrfToken, doTransfer);
+// React client sends the token in a custom header, e.g. headers: { "X-CSRF-Token": csrfToken }
 ```
 
-Why it works: SameSite=Lax plus a token sent in a header by the React app.
+Why it works: Restricts CORS to trusted Providus origins, sets `SameSite=Lax` + `HttpOnly` + `Secure` on the session cookie, and requires a server-verified CSRF token on every state-changing request.
 
 ### Fix guidance
 

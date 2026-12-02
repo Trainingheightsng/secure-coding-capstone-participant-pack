@@ -21,14 +21,17 @@ The code accepts input without checking it has the properties the code relies on
 - Enum values parsed from strings without `Enum.IsDefined`
 
 **React / Node.js**
-- Form checks only in React (`required`, `min`) with no server-side schema
-- API routes using `req.body` fields directly; no zod/Joi/yup schema on the server
-- `parseInt`/`Number` results not checked for `NaN` or range
+- Form checks only in React (`required`, `min`, `max`, `pattern`, `react-hook-form`, Formik) with no server-side schema
+- Next.js Route Handlers (`req.json()`, `searchParams`, `params`), Server Actions (`'use server'`), or Express routes using `req.body` / `req.query` fields directly without `zod`, `joi`, `yup`, or `express-validator`
+- TypeScript type assertions (`const body = await req.json() as TransferRequest`) mistaken for runtime validation (types are erased at runtime)
+- `parseInt`, `parseFloat`, or `Number` results not checked with `Number.isFinite(...)` or range bounds (allowing `NaN`, `Infinity`, negative or zero transfer amounts, or huge pagination limits)
+- Spreading raw `req.body` into a database call (`prisma.account.update({ data: req.body })`) without stripping unknown fields (e.g. `z.object(...).strict()` or explicit field picking)
 
 ### Not this weakness (safe look-alikes)
 
-- Validation present at the server boundary with an allow-list schema; client checks may exist too.
-- Input that is only displayed and is correctly encoded on output (that's an output-encoding question, not this one).
+- Validation present at the server boundary with an allow-list schema (`zod` `safeParse`/`parse`, `joi`, `yup`, `express-validator`) that returns `400` on failure; client checks may exist too for UX.
+- Internal helper functions that rely on TypeScript types when called only after server-boundary schema validation.
+- Input that is only displayed in React JSX (`{value}`) and is correctly encoded on output (that's an output-encoding / CWE-79 question, not this one).
 
 ### How to tell it apart from related weaknesses
 
@@ -88,23 +91,42 @@ Why it works: DataAnnotations plus `[ApiController]` reject bad input.
 
 Vulnerable:
 
-```jsx
-<input type="number" min="1" name="amount" />   // only check
-// API route uses req.body.amount directly
+```tsx
+// Client component — browser check only
+<input type="number" min="1" name="amount" />
+
+// Next.js Route Handler (app/api/transfers/route.ts)
+export async function POST(req: Request) {
+  const { toAccount, amount } = await req.json(); // no runtime validation
+  await transferFunds(toAccount, Number(amount)); // accepts negative, NaN, or non-10-digit account
+  return Response.json({ ok: true });
+}
 ```
 
-Why: Browser checks are bypassed by calling the API directly.
+Why: Browser checks and TypeScript types are bypassed by calling the API directly with negative amounts, `NaN`, or malformed account numbers.
 
 Secure:
 
-```jsx
-const Transfer = z.object({
-  toAccount: z.string().regex(/^\d{10}$/),
-  amount: z.number().positive().max(5_000_000) });
-const data = Transfer.parse(await req.json());   // on the server
+```tsx
+import { z } from "zod";
+import { NextResponse } from "next/server";
+
+const TransferSchema = z.object({
+  toAccount: z.string().regex(/^\d{10}$/, "Invalid 10-digit NUBAN account"),
+  amount: z.number().finite().positive().max(5_000_000),
+}).strict();
+
+export async function POST(req: Request) {
+  const parsed = TransferSchema.safeParse(await req.json());
+  if (!parsed.success) {
+    return NextResponse.json({ error: "Invalid transfer input" }, { status: 400 });
+  }
+  await transferFunds(parsed.data.toAccount, parsed.data.amount);
+  return NextResponse.json({ ok: true });
+}
 ```
 
-Why it works: A server-side schema validates every request.
+Why it works: A strict server-side Zod schema validates type, format, finiteness, and range at the API boundary and rejects bad input with HTTP 400 before it reaches business logic.
 
 ### Fix guidance
 
@@ -126,7 +148,7 @@ Negative, zero, oversized or malformed values are rejected with 400 and never re
 
 ### Severity guide (Providus)
 
-Depends on what the bad value reaches: critical for amounts, limits and account numbers in payments; medium for display-only fields.
+Depends on what the bad value reaches: critical for transfer amounts, limits, exchange rates, and NUBAN/account numbers in payments; high for auth, role, or KYC parameters; medium for display-only or non-financial profile fields.
 
 ---
 
